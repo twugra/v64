@@ -1,0 +1,71 @@
+name: Self-host build
+
+# Builds the site (make pages) on GitHub and publishes build/pages as a tarball
+# on the rolling release "pages-latest". No Cloudflare. The homelab pulls the
+# tarball (deploy/update-v64.sh). Independent of pages.yml.
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: selfhost-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build site tarball
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js version
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24.17.0'
+
+      - name: Setup toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add wasm32-unknown-unknown
+
+      - name: Cache crates
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Cache Closure Compiler
+        uses: actions/cache@v5
+        with:
+          path: closure-compiler/
+          key: closure-compiler-v20210601
+
+      - name: Build the site
+        run: |
+          make pages
+          node tools/ios/check-pages.mjs build/pages
+          node tools/symbian/check-pages.mjs build/pages
+
+      - name: Pack
+        run: |
+          tar czf v64-pages.tar.gz -C build/pages .
+          sha256sum v64-pages.tar.gz | tee v64-pages.tar.gz.sha256
+          ls -lh v64-pages.tar.gz
+
+      - name: Publish to rolling release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view pages-latest >/dev/null 2>&1 || \
+            gh release create pages-latest --title "pages-latest" \
+              --notes "Rolling build of the static site (make pages)." --prerelease
+          gh release upload pages-latest v64-pages.tar.gz v64-pages.tar.gz.sha256 --clobber
